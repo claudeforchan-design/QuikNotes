@@ -44,6 +44,9 @@
         <button class="big-btn" type="button" data-tpl="blank">
           <span class="ttl">Blank</span><span class="sub">Title, heading, text</span>
         </button>
+        <button class="big-btn" type="button" data-tpl="folder" id="tplFolder" hidden>
+          <span class="ttl">Folder</span><span class="sub">A place to group notes</span>
+        </button>
       </div>
     </section>
 
@@ -55,8 +58,8 @@
           <span>Notes</span>
         </button>
         <span class="save-state" id="saveState" aria-live="polite"></span>
-        <button class="bar-btn icon-only end" id="edTrash" type="button" aria-label="Delete note">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>
+        <button class="bar-btn end move-btn" id="edMove" type="button" aria-label="Move note">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2.2h8.8A1.5 1.5 0 0 1 21 9.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg><span>Move</span>
         </button>
       </header>
 
@@ -90,37 +93,60 @@
       </div>
     </section>
 
-    <!-- SCREEN 4: ALL NOTES -->
-    <section id="index" class="screen" aria-label="All notes">
+    <!-- SCREEN 4: NOTES DIRECTORY (root, a folder, or the Recycle Bin) -->
+    <section id="index" class="screen" aria-label="Notes">
       <header class="bar">
         <button class="bar-btn" id="toQuick" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
-          <span>Quick</span>
+          <span id="idxBackLbl">Quick</span>
         </button>
         <span></span>
-        <button class="bar-btn end accent" id="idxNew" type="button"><span>+ New</span></button>
+        <div class="bar-end">
+          <button class="bar-btn end" id="idxSel" type="button">Select</button>
+          <button class="bar-btn end danger" id="idxEmpty" type="button" hidden>Empty</button>
+          <button class="bar-btn end accent" id="idxNew" type="button"><span>+ New</span></button>
+        </div>
       </header>
-      <div class="scroller">
-        <h1 class="big-title">Notes</h1>
-        <div class="search">
+      <div class="scroller" id="idxScroll">
+        <h1 class="big-title" id="idxTitle">Notes</h1>
+        <div class="search" id="searchRow">
           <input id="search" type="search" placeholder="Search" autocomplete="off"
                  autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+          <div class="typ" id="typWrap">
+            <select id="typeFilter" aria-label="Filter by type">
+              <option value="">Type</option>
+              <option value="list">List</option>
+              <option value="idea">Idea</option>
+              <option value="blank">Blank</option>
+            </select>
+          </div>
         </div>
         <ul class="note-list" id="noteList"></ul>
         <p class="list-msg" id="listMsg" hidden></p>
         <footer class="data-tools">
           <p id="noteCount"></p>
-          <div class="data-btns">
-            <button type="button" id="exportBtn">Export all notes</button>
-            <button type="button" id="importBtn">Import</button>
+          <div id="dataBox">
+            <div class="data-btns">
+              <button type="button" id="exportBtn">Export all notes</button>
+              <button type="button" id="importBtn">Import</button>
+            </div>
+            <p class="hint">Notes are stored only on this device. Export now and then to keep a backup.</p>
           </div>
-          <p class="hint">Notes are stored only on this device. Export now and then to keep a backup.</p>
           <input type="file" id="importFile" accept="application/json,.json" hidden>
         </footer>
+      </div>
+      <div class="abar" id="abar" hidden>
+        <button type="button" id="aFold">Recycle folder</button>
+        <div class="abar-row">
+          <button type="button" id="aRec"></button>
+          <button type="button" id="aDel" class="del"></button>
+        </div>
       </div>
     </section>
 
   </div>
+  <!-- Bottom sheet for Move, new folder and delete confirmations -->
+  <div class="scrim" id="scrim" hidden><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
   <noscript><p style="padding:24px;color:#fff">Quick Notes needs JavaScript turned on.</p></noscript>
 </body>
 </html>

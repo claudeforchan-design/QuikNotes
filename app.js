@@ -3,10 +3,15 @@
  *
  * Note shape:
  *   { id, created, modified, title, preview,
+ *     kind: 'list'|'idea'|'blank',          (the template it was made from)
+ *     folder: folderId|null,                (null = sits in the Notes root)
+ *     deleted: timestamp|null,              (set = in the Recycle Bin)
+ *     binF: folderId|null,                  (recycled together with that folder)
  *     blocks: [ { type: 'title'|'header'|'body',
  *                 list: 'none'|'bullet'|'check',
  *                 checked: bool, indent: 0-4,
  *                 runs: [ { t: 'text', b: bool, u: bool } ] } ] }
+ * Folder shape: { id, name, created, deleted: timestamp|null }
  *
  * The editor is ONE contenteditable <div id="ed">. Each direct child is a
  * block <div class="blk"> whose line settings live in data- attributes and
@@ -24,6 +29,7 @@
   const SAVE_DELAY_MS = 400;
   const TYPES = ['title', 'header', 'body'];
   const LISTS = ['none', 'bullet', 'check'];
+  const KINDS = { list: 'List', idea: 'Idea', blank: 'Blank' };
 
   const $ = (s) => document.querySelector(s);
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -60,6 +66,26 @@
     return { title: title.slice(0, 120), preview: preview.slice(0, 160) };
   }
 
+  // Notes made before types were saved: work out the template from the content.
+  function guessKind(blocks) {
+    if (blocks.some((b) => b.list === 'check')) return 'list';
+    if (blocks.some((b) => b.type === 'header' && /^What is/.test(blockText(b)))) return 'idea';
+    return 'blank';
+  }
+  const idOrNull = (v) => (typeof v === 'string' && v ? v : null);
+
+  function cleanFolder(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '';
+    if (!name) return null;
+    return {
+      id: idOrNull(raw.id) || uid(),
+      name,
+      created: Number(raw.created) || Date.now(),
+      deleted: Number(raw.deleted) || null,
+    };
+  }
+
   function cleanNote(raw) {
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.blocks)) return null;
     const blocks = raw.blocks.filter((b) => b && typeof b === 'object').map((b) => ({
@@ -78,6 +104,10 @@
       id: typeof raw.id === 'string' && raw.id ? raw.id : uid(),
       created: Number(raw.created) || now,
       modified: Number(raw.modified) || now,
+      kind: KINDS[raw.kind] ? raw.kind : guessKind(blocks),
+      folder: idOrNull(raw.folder),
+      deleted: Number(raw.deleted) || null,
+      binF: idOrNull(raw.binF),
       blocks,
     };
     return Object.assign(n, noteMeta(n));
@@ -87,25 +117,29 @@
    * Storage (localStorage — synchronous, so a save is finished the instant
    * it returns, and the editor can open + focus inside the same tap).
    * ===================================================================== */
-  function loadNotes() {
+  function loadData() {
     let raw = null;
     try {
       raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return [];
+      if (!raw) return { notes: [], folders: [] };
       const d = JSON.parse(raw);
       const arr = Array.isArray(d) ? d : d && d.notes;
-      return Array.isArray(arr) ? arr.map(cleanNote).filter(Boolean) : [];
+      const fs = d && Array.isArray(d.folders) ? d.folders : [];
+      return {
+        notes: Array.isArray(arr) ? arr.map(cleanNote).filter(Boolean) : [],
+        folders: fs.map(cleanFolder).filter(Boolean),
+      };
     } catch (e) {
       console.error(e);
       // Keep a copy of whatever was there rather than overwriting it.
       try { if (raw) localStorage.setItem(STORE_KEY + '.unreadable-' + Date.now(), raw); } catch (_) {}
-      return [];
+      return { notes: [], folders: [] };
     }
   }
 
   function persist() {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({ version: 1, notes }));
+      localStorage.setItem(STORE_KEY, JSON.stringify({ version: 2, notes, folders }));
       return true;
     } catch (e) {
       console.error(e);
@@ -114,13 +148,30 @@
     }
   }
 
-  let notes = loadNotes();
+  let { notes, folders } = loadData();
+
+  // Point notes away from folders that no longer exist.
+  function fixFolderRefs() {
+    const ids = new Set(folders.map((f) => f.id));
+    for (const n of notes) {
+      if (n.folder && !ids.has(n.folder)) n.folder = null;
+      if (n.binF && !ids.has(n.binF)) n.binF = null;
+    }
+  }
   {
     const before = notes.length;
     notes = notes.filter(hasText); // never keep empty notes around
+    fixFolderRefs();
     if (notes.length !== before) persist();
   }
-  const sortedNotes = () => notes.slice().sort((a, b) => b.modified - a.modified);
+  const liveNotes = () => notes.filter((n) => !n.deleted);
+  const sortedNotes = () => liveNotes().sort((a, b) => b.modified - a.modified);
+  const liveFolders = () => folders.filter((f) => !f.deleted);
+  const folderById = (id) => folders.find((f) => f.id === id);
+  const folderLive = (id) => liveFolders().some((f) => f.id === id);
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const FOLDER_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2.2h8.8A1.5 1.5 0 0 1 21 9.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>';
+  const BIN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>';
 
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(() => {});
@@ -129,18 +180,19 @@
   /* =====================================================================
    * Time formatting
    * ===================================================================== */
-  function ago(ts) {
+  function rel(ts) {
     const s = (Date.now() - ts) / 1000;
-    if (s < 60) return 'edited just now';
+    if (s < 60) return 'just now';
     const m = Math.floor(s / 60);
-    if (m < 60) return `edited ${m}m ago`;
+    if (m < 60) return `${m}m ago`;
     const h = Math.floor(m / 60);
-    if (h < 24) return `edited ${h}h ago`;
+    if (h < 24) return `${h}h ago`;
     const d = Math.floor(h / 24);
-    if (d === 1) return 'edited yesterday';
-    if (d < 7) return `edited ${d}d ago`;
-    return 'edited ' + new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    if (d === 1) return 'yesterday';
+    if (d < 7) return `${d}d ago`;
+    return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
+  const ago = (ts) => 'edited ' + rel(ts);
 
   function listDate(ts) {
     const d = new Date(ts);
@@ -182,16 +234,17 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'big-btn';
-      const t = document.createElement('span');
-      t.className = 'ttl';
-      t.textContent = n.title || 'Untitled';
-      const s = document.createElement('span');
-      s.className = 'sub';
-      s.textContent = ago(n.modified);
-      b.append(t, s);
-      b.addEventListener('click', () => openNote(n.id));
+      b.innerHTML = `<span class="ttl-row"><span class="ttl">${esc(n.title || 'Untitled')}</span>` +
+        `<span class="tag">${KINDS[n.kind]}</span></span><span class="sub">${ago(n.modified)}</span>`;
+      b.addEventListener('click', () => { viewFolder = null; openNote(n.id); });
       box.append(b);
     }
+    const fb = document.createElement('button');
+    fb.type = 'button';
+    fb.className = 'fold-link';
+    fb.innerHTML = FOLDER_SVG + '<span>Folder</span>';
+    fb.addEventListener('click', () => { viewFolder = null; openIndex(); });
+    box.append(fb);
     const nb = document.createElement('button');
     nb.type = 'button';
     nb.className = 'big-btn new-btn';
@@ -214,11 +267,20 @@
     blank: () => [mkBlock('title'), mkBlock('header'), mkBlock('body')],
   };
 
-  function openChooser(from) { chooserReturn = from; show('chooser'); }
+  let chooserFolder = null;
+  // From the Notes root the chooser also offers Folder; inside a folder the note goes there.
+  function openChooser(from, folder) {
+    chooserReturn = from;
+    chooserFolder = folder || null;
+    $('#tplFolder').hidden = !(from === 'index' && !viewFolder);
+    show('chooser');
+  }
   $('#chooserBack').addEventListener('click', () => (chooserReturn === 'index' ? openIndex() : openQuick()));
   $('#chooser').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tpl]');
-    if (b) createNote(b.dataset.tpl);
+    if (!b) return;
+    if (b.dataset.tpl === 'folder') newFolder(() => openIndex());
+    else createNote(b.dataset.tpl);
   });
 
   /* =====================================================================
@@ -243,7 +305,10 @@
 
   function createNote(tpl) {
     const now = Date.now();
-    const n = { id: uid(), created: now, modified: now, title: '', preview: '', blocks: TEMPLATES[tpl]() };
+    const n = {
+      id: uid(), created: now, modified: now, title: '', preview: '',
+      kind: tpl, folder: chooserFolder, deleted: null, binF: null, blocks: TEMPLATES[tpl](),
+    };
     openEditor(n, true);
   }
 
@@ -296,19 +361,37 @@
 
   $('#edBack').addEventListener('click', () => leaveEditor('index'));
 
-  $('#edTrash').addEventListener('click', () => {
+  /* ---------- Move: to the root, a folder, a new folder, or the Recycle Bin ---------- */
+  $('#edMove').addEventListener('click', () => {
     if (!current) return;
-    if (!confirm('Delete this note? This can’t be undone.')) return;
-    clearTimeout(saveTimer);
-    dirty = false;
-    if (curPersisted) {
-      notes = notes.filter((x) => x.id !== current.id);
-      persist();
-    }
-    current = null;
-    ed.blur();
-    ed.textContent = '';
-    openIndex();
+    flushSave();
+    ed.blur(); // close the keyboard while the sheet is up
+    const here = current.folder || null;
+    const opts = [{ id: null, name: 'Notes (no folder)' }, ...liveFolders()];
+    openSheet(
+      '<h2>Move to</h2>' +
+      opts.map((f) => `<button class="opt${here === f.id ? ' sel' : ''}" type="button" data-f="${f.id || ''}">` +
+        `<span>${esc(f.name)}</span>${here === f.id ? '<small>Current</small>' : ''}</button>`).join('') +
+      '<button class="opt" type="button" data-new="1"><span>+ New folder</span></button>' +
+      '<button class="opt danger" type="button" data-bin="1"><span>Recycle Bin</span></button>' +
+      '<button class="cancel" type="button">Cancel</button>',
+      (b) => {
+        if (b.dataset.new) {
+          newFolder((f) => { current.folder = f.id; if (curPersisted) persist(); });
+          return;
+        }
+        if (b.dataset.bin) {
+          closeSheet();
+          if (curPersisted && hasText(current)) { current.deleted = Date.now(); persist(); }
+          leaveEditor('index');
+          return;
+        }
+        if (b.classList.contains('opt')) {
+          current.folder = b.dataset.f || null;
+          if (curPersisted) persist();
+          closeSheet();
+        }
+      });
   });
 
   /* ---------- Saving ---------- */
@@ -921,9 +1004,11 @@
   });
 
   /* ---------- Checklist circle taps ---------- */
-  function checkZoneHit(x, y) {
-    const t = document.elementFromPoint(x, y);
-    const blk = t && blockOf(t);
+  // Uses the element the finger actually landed on (event target), not
+  // elementFromPoint: on iPhone, with the keyboard open the page is shifted and
+  // elementFromPoint could return the line ABOVE the one tapped.
+  function checkZoneHit(target, x) {
+    const blk = target && blockOf(target.nodeType === 1 ? target : target.parentNode);
     if (!blk || blk.dataset.list !== 'check') return null;
     const r = blk.getBoundingClientRect();
     const left = r.left + (parseInt(blk.dataset.indent, 10) || 0) * INDENT_PX;
@@ -937,7 +1022,7 @@
   let touchCheck = null;
   ed.addEventListener('touchstart', (e) => {
     const t = e.touches[0];
-    const blk = e.touches.length === 1 ? checkZoneHit(t.clientX, t.clientY) : null;
+    const blk = e.touches.length === 1 ? checkZoneHit(e.target, t.clientX) : null;
     touchCheck = blk ? { blk, x: t.clientX, y: t.clientY } : null;
   }, { passive: true });
   ed.addEventListener('touchmove', (e) => {
@@ -945,14 +1030,19 @@
     const t = e.touches[0];
     if (Math.abs(t.clientX - touchCheck.x) > 10 || Math.abs(t.clientY - touchCheck.y) > 10) touchCheck = null;
   }, { passive: true });
+  let lastTouchToggle = 0;
   ed.addEventListener('touchend', (e) => {
     if (!touchCheck) return;
     e.preventDefault(); // don't move the caret or pop the keyboard
     toggleCheck(touchCheck.blk);
+    lastTouchToggle = Date.now();
     touchCheck = null;
   }, { passive: false });
   ed.addEventListener('mousedown', (e) => {
-    const blk = checkZoneHit(e.clientX, e.clientY);
+    // A tap also fires a mouse event afterwards; without this guard the same
+    // circle could toggle twice (undoing the tap).
+    if (Date.now() - lastTouchToggle < 800) { e.preventDefault(); return; }
+    const blk = checkZoneHit(e.target, e.clientX);
     if (blk) { e.preventDefault(); toggleCheck(blk); }
   });
 
@@ -1015,58 +1105,313 @@
   });
 
   /* =====================================================================
-   * Screen 4: All notes
+   * Screen 4: Notes directory
+   *   root   (viewFolder null)  folders, then notes with no folder, then
+   *                             the Recycle Bin. Search + Type look through
+   *                             every note.
+   *   folder (viewFolder id)    that folder's notes
+   *   bin    (viewFolder 'bin') recycled folders and notes
    * ===================================================================== */
   const searchEl = $('#search');
+  const typeEl = $('#typeFilter');
   const listEl = $('#noteList');
   const listMsg = $('#listMsg');
+  let viewFolder = null;
+  let selecting = false;
+  const sel = new Set();
+  let shown = [];
 
-  function openIndex() { show('index'); renderIndex(); }
+  // Bin items: whole folders recycled together, plus notes recycled on their own.
+  const binItems = () => [
+    ...folders.filter((f) => f.deleted).map((f) => ({ ...f, isFolder: true })),
+    ...notes.filter((n) => n.deleted && !n.binF),
+  ].sort((a, b) => b.deleted - a.deleted);
+
+  function openIndex() {
+    if (viewFolder && viewFolder !== 'bin' && !folderLive(viewFolder)) viewFolder = null;
+    selecting = false;
+    sel.clear();
+    closeSwipe();
+    show('index');
+    renderIndex();
+    $('#idxScroll').scrollTop = 0;
+  }
+  const openRoot = () => { viewFolder = null; openIndex(); };
+  const openFolder = (id) => { viewFolder = id; openIndex(); };
+
+  function noteRow(n, opts) {
+    const bin = viewFolder === 'bin';
+    const acts = bin
+      ? '<button class="a-res" type="button">Restore</button><button class="a-del" type="button">Delete</button>'
+      : '<button class="a-rec" type="button">Recycle</button>';
+    let sub;
+    if (bin) {
+      const from = n.folder && folderLive(n.folder) ? ' · from ' + esc(folderById(n.folder).name) : '';
+      sub = `<span class="row-prev">Deleted ${rel(n.deleted)}${from}</span>`;
+    } else {
+      const where = opts && opts.showFolder && n.folder && folderLive(n.folder) ? esc(folderById(n.folder).name) + ' · ' : '';
+      sub = `<span class="row-date">${where}${listDate(n.modified)}</span><span class="row-prev">${esc(n.preview || 'No additional text')}</span>`;
+    }
+    return `<li class="sw" data-id="${esc(n.id)}"><div class="acts">${acts}</div>` +
+      `<button class="row" type="button"><span class="pick${sel.has(n.id) ? ' on' : ''}"></span><span class="row-main">` +
+      `<span class="row-top"><span class="row-title">${esc(n.title || 'Untitled')}</span><span class="tag">${KINDS[n.kind]}</span></span>` +
+      `<span class="row-sub">${sub}</span></span></button></li>`;
+  }
+
+  function binFolderRow(f) {
+    const k = notes.filter((n) => n.binF === f.id).length;
+    return `<li class="sw" data-id="${esc(f.id)}"><div class="acts"><button class="a-res" type="button">Restore</button><button class="a-del" type="button">Delete</button></div>` +
+      `<button class="row" type="button"><span class="pick${sel.has(f.id) ? ' on' : ''}"></span><span class="row-main">` +
+      `<span class="row-top"><span class="row-title">${esc(f.name)}</span><span class="tag">Folder</span></span>` +
+      `<span class="row-sub"><span class="row-prev">${k} ${k === 1 ? 'note' : 'notes'} · Deleted ${rel(f.deleted)}</span></span></span></button></li>`;
+  }
+
+  const folderRow = (f) => `<li><button class="frow" type="button" data-f="${esc(f.id)}">${FOLDER_SVG}` +
+    `<span class="frow-name">${esc(f.name)}</span><em>${liveNotes().filter((n) => n.folder === f.id).length}</em></button></li>`;
 
   function renderIndex() {
-    const q = searchEl.value.trim().toLowerCase();
-    const all = sortedNotes();
-    const items = q ? all.filter((n) => noteText(n).toLowerCase().includes(q)) : all;
-    listEl.textContent = '';
-    for (const n of items) {
-      const li = document.createElement('li');
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'row';
-      const t = document.createElement('span');
-      t.className = 'row-title';
-      t.textContent = n.title || 'Untitled';
-      const sub = document.createElement('span');
-      sub.className = 'row-sub';
-      const d = document.createElement('span');
-      d.className = 'row-date';
-      d.textContent = listDate(n.modified);
-      const p = document.createElement('span');
-      p.className = 'row-prev';
-      p.textContent = n.preview || 'No additional text';
-      sub.append(d, p);
-      b.append(t, sub);
-      b.addEventListener('click', () => openNote(n.id));
-      li.append(b);
-      listEl.append(li);
+    const root = !viewFolder;
+    const bin = viewFolder === 'bin';
+    const q = root ? searchEl.value.trim().toLowerCase() : '';
+    const f = root ? typeEl.value : '';
+    let html = '', msg = '', count = '';
+
+    if (bin) {
+      shown = binItems();
+      html = shown.map((x) => (x.isFolder ? binFolderRow(x) : noteRow(x))).join('');
+      msg = shown.length ? '' : 'The Recycle Bin is empty.';
+      count = shown.length ? 'Restore items, or delete them forever.' : '';
+    } else if (root && (q || f)) {
+      const all = sortedNotes();
+      shown = all.filter((n) => (!f || n.kind === f) && (!q || noteText(n).toLowerCase().includes(q)));
+      html = shown.map((n) => noteRow(n, { showFolder: true })).join('');
+      msg = shown.length ? '' : f ? `No ${KINDS[f].toLowerCase()} notes match.` : 'No matching notes.';
+      count = `${shown.length} of ${all.length} notes`;
+    } else if (root) {
+      shown = sortedNotes().filter((n) => !n.folder || !folderLive(n.folder));
+      const nb = binItems().length;
+      html = liveFolders().map(folderRow).join('') + shown.map((n) => noteRow(n)).join('') +
+        `<li><button class="frow bin" type="button" data-f="bin">${BIN_SVG}<span class="frow-name">Recycle Bin</span><em>${nb}</em></button></li>`;
+      const total = liveNotes().length;
+      count = total === 1 ? '1 note' : `${total} notes`;
+      if (!total && !liveFolders().length) msg = 'No notes yet. Tap + New to start one.';
+    } else {
+      shown = sortedNotes().filter((n) => n.folder === viewFolder);
+      html = shown.map((n) => noteRow(n)).join('');
+      msg = shown.length ? '' : 'This folder is empty. Tap + New to add a note.';
+      count = shown.length === 1 ? '1 note' : `${shown.length} notes`;
     }
-    if (!all.length) { listMsg.textContent = 'No notes yet. Tap + New to start one.'; listMsg.hidden = false; }
-    else if (!items.length) { listMsg.textContent = 'No matching notes.'; listMsg.hidden = false; }
-    else listMsg.hidden = true;
-    $('#noteCount').textContent = all.length === 1 ? '1 note' : `${all.length} notes`;
+
+    listEl.innerHTML = html;
+    listEl.classList.toggle('selm', selecting);
+    listMsg.textContent = msg;
+    listMsg.hidden = !msg;
+    $('#noteCount').textContent = count;
+
+    $('#idxTitle').textContent = root ? 'Notes' : bin ? 'Recycle Bin' : folderById(viewFolder).name;
+    $('#idxBackLbl').textContent = root ? 'Quick' : 'Notes';
+    $('#searchRow').hidden = !root;
+    $('#dataBox').hidden = !root;
+    $('#typWrap').classList.toggle('act', !!typeEl.value);
+    $('#idxSel').hidden = !shown.length && (root || bin);
+    $('#idxSel').textContent = selecting ? 'Done' : 'Select';
+    $('#idxNew').hidden = bin || selecting;
+    $('#idxEmpty').hidden = !bin || !shown.length || selecting;
+    renderBar();
+  }
+
+  function renderBar() {
+    const bin = viewFolder === 'bin';
+    const k = sel.size;
+    $('#abar').hidden = !selecting;
+    $('#aFold').hidden = !(selecting && viewFolder && !bin);
+    $('#aRec').textContent = (bin ? 'Restore' : 'Recycle') + (k ? ` (${k})` : '');
+    $('#aDel').textContent = 'Delete forever' + (k ? ` (${k})` : '');
+    $('#aRec').disabled = $('#aDel').disabled = !k;
   }
 
   searchEl.addEventListener('input', renderIndex);
   searchEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') searchEl.blur(); });
-  $('#toQuick').addEventListener('click', () => { searchEl.value = ''; openQuick(); });
-  $('#idxNew').addEventListener('click', () => openChooser('index'));
+  typeEl.addEventListener('change', renderIndex);
+  $('#toQuick').addEventListener('click', () => {
+    if (viewFolder) { openRoot(); return; }
+    searchEl.value = '';
+    openQuick();
+  });
+  $('#idxNew').addEventListener('click', () => openChooser('index', viewFolder));
+  $('#idxSel').addEventListener('click', () => { selecting = !selecting; sel.clear(); closeSwipe(); renderIndex(); });
+  $('#idxEmpty').addEventListener('click', () => confirmDelete(binItems().map((x) => x.id)));
+  $('#aRec').addEventListener('click', () => { const ids = [...sel]; if (viewFolder === 'bin') restore(ids); else recycle(ids); });
+  $('#aDel').addEventListener('click', () => confirmDelete([...sel]));
+  $('#aFold').addEventListener('click', () => recycleFolder(viewFolder));
+
+  /* ---------- Recycle, restore, delete forever ---------- */
+  function done() { selecting = false; sel.clear(); persist(); renderIndex(); }
+
+  function recycle(ids) {
+    const t = Date.now();
+    for (const id of ids) { const n = notes.find((x) => x.id === id); if (n) n.deleted = t; }
+    done();
+  }
+
+  function recycleFolder(id) {
+    const f = folderById(id);
+    if (!f) return;
+    const t = Date.now();
+    f.deleted = t;
+    for (const n of notes) if (n.folder === id && !n.deleted) { n.deleted = t; n.binF = id; }
+    persist();
+    openRoot();
+  }
+
+  function restore(ids) {
+    for (const id of ids) {
+      const f = folders.find((x) => x.id === id && x.deleted);
+      if (f) {
+        f.deleted = null;
+        for (const n of notes) if (n.binF === id) { n.deleted = null; n.binF = null; }
+        continue;
+      }
+      const n = notes.find((x) => x.id === id);
+      if (n) { n.deleted = null; if (n.folder && !folderLive(n.folder)) n.folder = null; }
+    }
+    done();
+  }
+
+  function confirmDelete(ids) {
+    if (!ids.length) return;
+    const fids = ids.filter((id) => folders.some((f) => f.id === id && f.deleted));
+    const inside = notes.filter((n) => n.binF && fids.includes(n.binF)).length;
+    const what = ids.length === 1 ? (fids.length ? 'this folder' : 'this note') : `${ids.length} items`;
+    openSheet(
+      `<h2>Delete ${what} forever?</h2><p class="sheet-p">` +
+      (inside ? `This includes ${inside} ${inside === 1 ? 'note' : 'notes'} inside. ` : '') +
+      'You can’t undo this.</p>' +
+      '<button class="sheet-btn del" type="button" data-ok="1">Delete forever</button>' +
+      '<button class="cancel" type="button">Cancel</button>',
+      (b) => {
+        if (!b.dataset.ok) return;
+        const set = new Set(ids);
+        notes = notes.filter((n) => !set.has(n.id) && !(n.binF && set.has(n.binF)));
+        folders = folders.filter((f) => !set.has(f.id));
+        closeSheet();
+        done();
+      });
+  }
+
+  /* ---------- Swipe a row left to show its actions ---------- */
+  let sw = null, openRow = null, eatClick = false;
+  const actW = () => (viewFolder === 'bin' ? 176 : 88);
+  function closeSwipe() {
+    if (openRow) { openRow.style.transform = ''; openRow = null; }
+  }
+  listEl.addEventListener('pointerdown', (e) => {
+    const r = e.target.closest('.row');
+    if (!r || selecting) return;
+    if (openRow && openRow !== r) closeSwipe();
+    sw = { r, x: e.clientX, y: e.clientY, base: r === openRow ? -actW() : 0, dx: 0, lock: null, id: e.pointerId };
+  });
+  listEl.addEventListener('pointermove', (e) => {
+    if (!sw || e.pointerId !== sw.id) return;
+    const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+    if (!sw.lock && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      sw.lock = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      if (sw.lock === 'x') { try { sw.r.setPointerCapture(e.pointerId); } catch (_) {} sw.r.classList.add('drag'); }
+    }
+    if (sw.lock !== 'x') return;
+    sw.dx = dx;
+    sw.r.style.transform = `translateX(${Math.min(0, Math.max(-actW() - 30, sw.base + dx))}px)`;
+  });
+  function endSwipe(e) {
+    if (!sw || e.pointerId !== sw.id) return;
+    const s = sw;
+    sw = null;
+    if (s.lock !== 'x') return;
+    s.r.classList.remove('drag');
+    eatClick = true;
+    setTimeout(() => { eatClick = false; }, 400);
+    if (s.base + s.dx < -actW() / 2) { s.r.style.transform = `translateX(${-actW()}px)`; openRow = s.r; }
+    else { s.r.style.transform = ''; if (openRow === s.r) openRow = null; }
+  }
+  listEl.addEventListener('pointerup', endSwipe);
+  listEl.addEventListener('pointercancel', endSwipe);
+
+  listEl.addEventListener('click', (e) => {
+    if (eatClick) { eatClick = false; return; }
+    const wrap = e.target.closest('.sw');
+    const id = wrap && wrap.dataset.id;
+    if (e.target.closest('.a-rec')) { recycle([id]); return; }
+    if (e.target.closest('.a-res')) { restore([id]); return; }
+    if (e.target.closest('.a-del')) { confirmDelete([id]); return; }
+    const fr = e.target.closest('.frow');
+    if (fr) { closeSwipe(); openFolder(fr.dataset.f); return; }
+    if (!wrap) return;
+    if (openRow) { closeSwipe(); return; }
+    if (selecting) {
+      if (sel.has(id)) sel.delete(id); else sel.add(id);
+      wrap.querySelector('.pick').classList.toggle('on', sel.has(id));
+      renderBar();
+      return;
+    }
+    if (viewFolder === 'bin') {
+      const it = binItems().find((x) => x.id === id);
+      if (!it) return;
+      openSheet(
+        `<h2>${esc(it.isFolder ? it.name + ' (folder)' : it.title || 'Untitled')}</h2>` +
+        '<button class="opt" type="button" data-a="res"><span>Restore</span></button>' +
+        '<button class="opt danger" type="button" data-a="del"><span>Delete forever</span></button>' +
+        '<button class="cancel" type="button">Cancel</button>',
+        (b) => {
+          if (b.dataset.a === 'res') { closeSheet(); restore([id]); }
+          else if (b.dataset.a === 'del') confirmDelete([id]);
+        });
+      return;
+    }
+    openNote(id);
+  });
+
+  /* ---------- Bottom sheet ---------- */
+  const scrim = $('#scrim');
+  const sheetEl = $('#sheet');
+  let onPick = null;
+  function openSheet(html, fn) { sheetEl.innerHTML = html; onPick = fn; scrim.hidden = false; }
+  function closeSheet() { scrim.hidden = true; sheetEl.innerHTML = ''; onPick = null; }
+  scrim.addEventListener('click', (e) => {
+    if (e.target === scrim) { closeSheet(); return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.classList.contains('cancel')) { closeSheet(); return; }
+    if (onPick) onPick(b);
+  });
+
+  // New folder: the input is focused inside the tap, so iOS raises the keyboard.
+  function newFolder(after) {
+    openSheet(
+      '<h2>New folder</h2><input id="folderName" type="text" maxlength="40" placeholder="Folder name" ' +
+      'autocomplete="off" enterkeyhint="done" aria-label="Folder name">' +
+      '<button class="sheet-btn" type="button" data-ok="1">Create</button>' +
+      '<button class="cancel" type="button">Cancel</button>',
+      (b) => { if (b.dataset.ok) create(); });
+    const input = $('#folderName');
+    function create() {
+      const name = input.value.trim().slice(0, 40);
+      if (!name) { input.focus(); return; }
+      const f = { id: uid(), name, created: Date.now(), deleted: null };
+      folders.push(f);
+      persist();
+      closeSheet();
+      if (after) after(f);
+    }
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); create(); } });
+    input.focus();
+  }
 
   /* ---------- Export / Import ---------- */
   $('#exportBtn').addEventListener('click', () => {
     const stamp = new Date();
     const pad = (x) => String(x).padStart(2, '0');
     const name = `quick-notes-${stamp.getFullYear()}-${pad(stamp.getMonth() + 1)}-${pad(stamp.getDate())}.json`;
-    const data = JSON.stringify({ app: 'quick-notes', version: 1, exported: stamp.toISOString(), notes }, null, 2);
+    const data = JSON.stringify({ app: 'quick-notes', version: 2, exported: stamp.toISOString(), notes, folders }, null, 2);
     const file = new File([data], name, { type: 'application/json' });
 
     // On iPhone the share sheet is the reliable way to "Save to Files".
@@ -1101,6 +1446,10 @@
     const incoming = Array.isArray(obj) ? obj : obj && obj.notes;
     if (!Array.isArray(incoming)) { alert('That file isn’t a Quick Notes export.'); return; }
     let added = 0, updated = 0, same = 0;
+    for (const raw of (obj && Array.isArray(obj.folders) ? obj.folders : [])) {
+      const f = cleanFolder(raw);
+      if (f && !folders.some((x) => x.id === f.id)) folders.push(f);
+    }
     for (const raw of incoming) {
       const n = cleanNote(raw);
       if (!n || !hasText(n)) continue;
@@ -1109,6 +1458,7 @@
       else if (n.modified > notes[i].modified) { notes[i] = n; updated++; }
       else same++;
     }
+    fixFolderRefs();
     persist();
     renderIndex();
     alert(`Import finished.\n${added} added, ${updated} updated, ${same} already up to date.`);
