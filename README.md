@@ -33,7 +33,3 @@ README.md      (this file; optional)
 1. Open the link in **Safari**.
 2. Tap the **Share** button, then **Add to Home Screen**, then **Add**.
 3. Open Quick Notes **from the home-screen icon** once while online. After that it works offline.
-
-## Updating later
-
-Upload the changed file(s) with the same name. GitHub replaces them. The app picks up the change the second time you open it.
